@@ -1,0 +1,713 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>Cat Survival — Final Build</title>
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<style>
+  :root{--bg-day:#87CEEB; --bg-night:#1b1530; --panel:#111; --panel-2:#222;}
+  html,body{height:100%; margin:0; font-family:Inter,system-ui,Segoe UI,Roboto; background:#111; color:#eee}
+  #gameWrap{display:flex; flex-direction:column; align-items:center; gap:10px; padding:10px;}
+  canvas{ image-rendering:pixelated; border-radius:10px; box-shadow:0 6px 18px rgba(0,0,0,.6);}
+  #topBar{display:flex; gap:8px; width:100%; max-width:920px; justify-content:space-between; align-items:center;}
+  .bigBtn{background:linear-gradient(180deg,#333,#111); border-radius:8px; padding:8px 12px; border:0; color:#fff; cursor:pointer;}
+  #craftPanel{background:linear-gradient(180deg,var(--panel),var(--panel-2)); padding:10px; border-radius:8px; min-width:220px;}
+  .inv{display:flex; gap:6px; margin-top:8px; flex-wrap:wrap;}
+  .slot{width:56px; height:56px; background:#222; border:2px solid #333; display:flex; align-items:center; justify-content:center; font-weight:700; border-radius:6px; cursor:pointer; color:#fff; font-size:14px;}
+  .slot.selected{outline:3px solid #ffd600;}
+  #message{min-height:22px; margin-top:6px;}
+  .hint{font-size:12px; opacity:0.8}
+  /* Loading overlay */
+  #loadingOverlay{
+    position:fixed; left:0; top:0; width:100%; height:100%; display:flex; align-items:center; justify-content:center;
+    background:linear-gradient(180deg, rgba(0,0,0,0.85), rgba(0,0,0,0.9)); z-index:9999; flex-direction:column; color:#fff;
+    visibility:hidden; opacity:0; transition:opacity .3s;
+  }
+  #loadingBox{display:flex; gap:12px; align-items:center; padding:18px 22px; border-radius:12px; background:rgba(255,255,255,0.04); box-shadow:0 8px 30px rgba(0,0,0,.6);}
+  #walker{width:96px; height:96px; display:flex; align-items:center; justify-content:center; font-size:64px;}
+  #loadingText{font-size:20px;}
+  #endCredit{
+    position:fixed; left:0; top:0; width:100%; height:100%; display:flex; align-items:center; justify-content:center;
+    background:rgba(0,0,0,0.85); z-index:9998; flex-direction:column; color:#fff; font-family:Inter, sans-serif; text-align:center;
+    visibility:hidden; opacity:0; transition:opacity .4s;
+  }
+  #endCredit.show{visibility:visible; opacity:1;}
+</style>
+</head>
+<body>
+<div id="gameWrap">
+  <div id="topBar">
+    <div id="leftTop">
+      <button id="startBtn" class="bigBtn">Start ▶</button>
+      <div class="hint">Map 5×20 • Camera 5×4 • Day/Night demo 60s</div>
+    </div>
+    <div id="hud">
+      <div id="timeLabel">—</div>
+      <div id="stats" class="hint">Wood:0 Apple:0</div>
+    </div>
+    <div id="rightUI">
+      <div id="saveBtns">
+        <button class="bigBtn" id="saveBtn">Save</button>
+        <button class="bigBtn" id="loadBtn">Load</button>
+        <button class="bigBtn" id="exportBtn">Export</button>
+      </div>
+      <button id="quitBtn" class="bigBtn">Quit</button>
+    </div>
+  </div>
+
+  <canvas id="game" width="640" height="512"></canvas>
+
+  <div id="craftPanel">
+    <div style="display:flex; justify-content:space-between; align-items:center;">
+      <strong>Craft & Place</strong>
+      <div class="hint">Select item → Click map to place</div>
+    </div>
+
+    <div style="margin-top:8px;">
+      <button data-craft="block" class="bigBtn">Craft Block 🧱 (2 wood)</button>
+      <button data-craft="door" class="bigBtn">Craft Door 🚪 (4 wood)</button>
+      <button data-craft="torch" class="bigBtn">Craft Torch 🔥 (4 wood)</button>
+    </div>
+
+    <div class="inv" id="inventory"></div>
+    <div id="message"></div>
+  </div>
+
+  <div style="display:flex; gap:12px; align-items:flex-start; width:100%; max-width:920px; justify-content:space-between;">
+    <div>
+      <div style="display:flex; gap:8px; align-items:center;">
+        <div class="hint">Controls:</div>
+        <div class="hint">←/→ = move</div>
+        <div class="hint">Space = jump</div>
+        <div class="hint">E = toggle door</div>
+      </div>
+      <div style="margin-top:8px;">
+        <button id="restartBtn" class="bigBtn">Restart</button>
+        <button id="leaveBtn" class="bigBtn">Leave</button>
+      </div>
+    </div>
+
+    <div class="hint">Selected action: <span id="actionLabel">None</span></div>
+  </div>
+</div>
+
+<!-- Loading overlay with walking cat -->
+<div id="loadingOverlay">
+  <div id="loadingBox">
+    <div id="walker">😺</div>
+    <div id="loadingText">Loading…</div>
+  </div>
+</div>
+
+<!-- End credit overlay -->
+<div id="endCredit">
+  <div style="font-size:42px; margin-bottom:14px;">🎉 END 🎉</div>
+  <div style="font-size:28px;">made by <strong>rachan 6/12 no.32</strong></div>
+  <div style="font-size:22px; margin-top:6px;">& his friends</div>
+  <div style="margin-top:28px; font-size:16px; opacity:0.8;">Thanks for playing 💖</div>
+  <div style="margin-top:20px;"><button id="endClose" class="bigBtn">Close</button></div>
+</div>
+
+<script>
+/* Final build with loading animation and synthesized "Canon in D" on win.
+   Uses WebAudio to play a short melodic phrase reminiscent of Pachelbel's Canon (public domain).
+*/
+
+/* ------- Config ------- */
+const TILE = 64;
+const MAP_H = 5, MAP_W = 20;
+const CAMERA_W = 5, CAMERA_H = 4;
+const PLAYER_SIZE = {w:1,h:1};
+const PLAYER_SPEED_TPS = 1;
+const ENEMY_SIZE = {w:3,h:1}, ENEMY_SPEED_TPS = 1.2;
+const TREE_HEIGHT = 3, TREE_COUNT_INITIAL = 10;
+const CHOP_HOLD_MS = 10000;
+const WOOD_PER_TREE = 2;
+const APPLE_CHANCE = 0.05;
+const NIGHT_VIS_W = 2;
+const ENEMY_CHASE_DIST = 4;
+const DAY_DURATION_MS = 60*1000;
+const NIGHT_DURATION_MS = 60*1000;
+
+/* ------- DOM ------- */
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const startBtn = document.getElementById('startBtn');
+const inventoryEl = document.getElementById('inventory');
+const messageEl = document.getElementById('message');
+const statsEl = document.getElementById('stats');
+const timeLabel = document.getElementById('timeLabel');
+const actionLabel = document.getElementById('actionLabel');
+const craftButtons = document.querySelectorAll('[data-craft]');
+const saveBtn = document.getElementById('saveBtn');
+const loadBtn = document.getElementById('loadBtn');
+const exportBtn = document.getElementById('exportBtn');
+const restartBtn = document.getElementById('restartBtn');
+const leaveBtn = document.getElementById('leaveBtn');
+const quitBtn = document.getElementById('quitBtn');
+const loadingOverlay = document.getElementById('loadingOverlay');
+const walker = document.getElementById('walker');
+const endCredit = document.getElementById('endCredit');
+const endClose = document.getElementById('endClose');
+
+/* ------- Audio via WebAudio ------- */
+const AudioCtx = window.AudioContext || window.webkitAudioContext;
+const audioCtx = AudioCtx ? new AudioCtx() : null;
+function beep(freq=440, dur=0.08, type='sine'){
+  if(!audioCtx) return;
+  const o = audioCtx.createOscillator();
+  const g = audioCtx.createGain();
+  o.connect(g); g.connect(audioCtx.destination);
+  g.gain.setValueAtTime(0.0001, audioCtx.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.05, audioCtx.currentTime + 0.01);
+  o.frequency.value = freq;
+  o.type = type;
+  o.start();
+  g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + dur);
+  o.stop(audioCtx.currentTime + dur + 0.02);
+}
+
+/* Play a short synthesized "Canon in D" phrase (simplified) */
+function playCanon(){
+  if(!audioCtx) return;
+  const now = audioCtx.currentTime;
+  const gain = audioCtx.createGain(); gain.connect(audioCtx.destination);
+  gain.gain.value = 0.0001;
+  gain.gain.exponentialRampToValueAtTime(0.08, now + 0.01);
+
+  // simple plucked synth using oscillator + envelope
+  function playNote(freq, start, dur){
+    const osc = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    const filt = audioCtx.createBiquadFilter();
+    filt.type = 'lowpass'; filt.frequency.value = 2000;
+    osc.connect(filt); filt.connect(g); g.connect(gain);
+    osc.type = 'triangle';
+    osc.frequency.value = freq;
+    g.gain.setValueAtTime(0.0001, now + start);
+    g.gain.exponentialRampToValueAtTime(0.08, now + start + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + start + dur);
+    osc.start(now + start);
+    osc.stop(now + start + dur + 0.02);
+  }
+
+  // simplified melodic notes (D major scale frequencies)
+  const scale = {
+    'D4':293.66, 'E4':329.63, 'F#4':369.99, 'G4':392.00, 'A4':440.00, 'B4':493.88, 'C#5':554.37, 'D5':587.33
+  };
+
+  // Sequence (short recognisable phrase, not full Canon)
+  const seq = [
+    ['D4',0,0.45], ['A4',0.5,0.45], ['B4',1.0,0.45], ['F#4',1.5,0.45],
+    ['G4',2.0,0.45], ['D5',2.5,0.45], ['A4',3.0,0.9], ['F#4',4.0,0.9]
+  ];
+
+  for(const s of seq){
+    playNote(scale[s[0]] || 440, s[1], s[2]);
+  }
+
+  // gentle fade out main gain
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + 6.0);
+}
+
+/* ------- Util ------- */
+function randInt(a,b){ return Math.floor(Math.random()*(b-a+1))+a; }
+function randChoice(a){ return a[Math.floor(Math.random()*a.length)]; }
+function distanceTiles(a,b){ const dx=a.x-b.x; const dy=a.y-b.y; return Math.sqrt(dx*dx+dy*dy); }
+function nowMS(){ return performance.now(); }
+
+/* ------- Map & State ------- */
+function createEmptyMap(){
+  const m=[];
+  for(let y=0;y<MAP_H;y++){ m[y]=[]; for(let x=0;x<MAP_W;x++) m[y][x]={type:'air'}; }
+  for(let x=0;x<MAP_W;x++) m[MAP_H-1][x].type='ground';
+  return m;
+}
+
+/* ------- Game (condensed/clean) ------- */
+class Game {
+  constructor(){
+    this.map = createEmptyMap();
+    this.player = {x:Math.floor(MAP_W/2), y:MAP_H-2, vx:0, vy:0, w:PLAYER_SIZE.w, h:PLAYER_SIZE.h, grounded:true};
+    this.camera = {x:0,y:0};
+    this.inventory = {wood:0, apple:0, block:0, door:0, torch:0};
+    this.blocks = [];
+    this.doors = [];
+    this.trees = [];
+    this.enemies = [];
+    this.isNight=false;
+    this.running=false;
+    this.lastTick = nowMS();
+    this.message='';
+    this.selectedPlace = null;
+    this.gameOver=false;
+    this.win=false;
+    this.chopState={holding:false,start:0,tree:null};
+    this.spawnInitialTrees();
+    this.setupInput();
+    this.loadFromStorageIfAny();
+  }
+
+  spawnInitialTrees(){
+    let placed=0;
+    while(placed < TREE_COUNT_INITIAL){
+      const x = randInt(1,MAP_W-2);
+      if(this.canPlaceTreeAt(x)){ this.placeTree(x); placed++; }
+    }
+  }
+
+  canPlaceTreeAt(x){
+    if(x<1||x>MAP_W-2) return false;
+    for(const t of this.trees) if(t.x===x) return false;
+    for(const b of this.blocks) if(b.x === x) return false;
+    for(const d of this.doors) if(d.x === x) return false;
+    return true;
+  }
+
+  placeTree(x){
+    const t = {x, y: MAP_H-1 - TREE_HEIGHT, height:TREE_HEIGHT};
+    this.trees.push(t);
+    for(let h=0; h<TREE_HEIGHT; h++){
+      const ty = t.y + h;
+      if(ty>=0) this.map[ty][t.x].type='tree';
+    }
+  }
+
+  setupInput(){
+    this.keys={};
+    window.addEventListener('keydown', e=>{
+      if(e.key==='ArrowLeft'|| e.key==='a') this.keys.left=true;
+      if(e.key==='ArrowRight'|| e.key==='d') this.keys.right=true;
+      if(e.key===' ' || e.key==='w' || e.key==='ArrowUp') this.keys.jump=true;
+      if(e.key==='e' || e.key==='E') this.tryToggleNearbyDoor();
+    });
+    window.addEventListener('keyup', e=>{
+      if(e.key==='ArrowLeft'|| e.key==='a') this.keys.left=false;
+      if(e.key==='ArrowRight'|| e.key==='d') this.keys.right=false;
+      if(e.key===' ' || e.key==='w' || e.key==='ArrowUp') this.keys.jump=false;
+    });
+
+    canvas.addEventListener('mousedown', (ev)=>{
+      const p = this.screenToTile(ev.offsetX, ev.offsetY);
+      if(this.selectedPlace){
+        this.tryPlaceItemAt(p.x,p.y);
+      } else {
+        const tree = this.findTreeAt(p.x,p.y);
+        if(tree){ this.chopState = {holding:true, start:nowMS(), tree}; }
+      }
+    });
+    canvas.addEventListener('mouseup', ()=>{ this.chopState = {holding:false,start:0,tree:null}; });
+
+    craftButtons.forEach(b=>{
+      b.addEventListener('click', ()=>{
+        const what = b.getAttribute('data-craft');
+        if(what==='block'){
+          if(this.inventory.wood >=2){ this.inventory.wood -=2; this.inventory.block++; this.msg('Crafted Block 🧱'); beep(880,0.06); }
+          else this.msg('Not enough wood');
+        } else if(what==='door'){
+          if(this.inventory.wood >=4){ this.inventory.wood -=4; this.inventory.door++; this.msg('Crafted Door 🚪'); beep(520,0.06); }
+          else this.msg('Not enough wood');
+        } else if(what==='torch'){
+          if(this.inventory.wood >=4){ this.inventory.wood -=4; this.inventory.torch++; this.msg('Crafted Torch 🔥'); beep(660,0.06); }
+          else this.msg('Not enough wood');
+        }
+        this.updateUI();
+        this.quickSaveDebounced();
+      });
+    });
+
+    inventoryEl.addEventListener('click', (e)=>{
+      const slot = e.target.closest('.slot');
+      if(!slot) return;
+      const key = slot.dataset.key;
+      if(key === 'place-block' || key==='place-door' || key==='place-torch'){
+        const name = key.replace('place-','');
+        this.selectedPlace = (this.selectedPlace === name) ? null : name;
+        updateSelectedUI();
+      }
+    });
+
+    saveBtn.addEventListener('click', ()=>{ this.saveToStorage(); this.msg('Saved'); beep(920,0.04); });
+    loadBtn.addEventListener('click', ()=>{ this.loadFromStorage(); this.msg('Loaded'); beep(360,0.04); });
+    exportBtn.addEventListener('click', ()=>{ this.exportJSON(); this.msg('Exported'); });
+    restartBtn.addEventListener('click', ()=>{ this.restart(); });
+    leaveBtn.addEventListener('click', ()=>{ this.stop(); });
+    quitBtn.addEventListener('click', ()=>{ this.stop(); });
+  }
+
+  screenToTile(px,py){
+    const camX=this.camera.x, camY=this.camera.y;
+    const tx = Math.floor(px / TILE) + camX;
+    const ty = Math.floor(py / TILE) + camY;
+    return {x:tx,y:ty};
+  }
+
+  findTreeAt(tx,ty){ return this.trees.find(t => tx === t.x && ty >= t.y && ty < t.y + t.height); }
+
+  tryPlaceItemAt(tx,ty){
+    if(this.selectedPlace==='block'){
+      if(this.inventory.block <=0){ this.msg('No blocks'); return; }
+      if(ty < 0 || ty >= MAP_H-1){ this.msg('Invalid place'); return; }
+      const exists = this.blocks.find(b => b.x===tx && b.y===ty);
+      if(exists){ this.msg('Already block there'); return; }
+      this.blocks.push({x:tx,y:ty});
+      this.inventory.block--; this.msg('Placed block'); beep(880,0.03);
+      this.quickSaveDebounced();
+    } else if(this.selectedPlace==='door'){
+      if(this.inventory.door <=0){ this.msg('No doors'); return; }
+      if(this.findTreeAt(tx,ty)){ this.msg('Tree in the way'); return; }
+      const coll = this.doors.find(d => d.x === tx && d.y === ty);
+      if(coll){ this.msg('Door exists'); return; }
+      this.doors.push({x:tx, y:ty, open:false, progress:0});
+      this.inventory.door--; this.msg('Placed door'); beep(520,0.03);
+      this.quickSaveDebounced();
+    } else if(this.selectedPlace==='torch'){
+      if(this.inventory.torch <=0){ this.msg('No torches'); return; }
+      this.blocks.push({x:tx,y:ty, torch:true});
+      this.inventory.torch--; this.msg('Placed torch'); beep(660,0.03);
+      this.quickSaveDebounced();
+    }
+    updateSelectedUI();
+    this.updateUI();
+  }
+
+  tryToggleNearbyDoor(){
+    for(const d of this.doors){
+      const dx = Math.abs(d.x - Math.round(this.player.x));
+      const dy = Math.abs(d.y - Math.round(this.player.y));
+      if(dx <=1 && dy <=1){
+        d.open = !d.open;
+        beep(d.open?900:300,0.06);
+        return;
+      }
+    }
+  }
+
+  start(){
+    this.running=true; this.switchDayNight(false); this.lastTick=nowMS(); requestAnimationFrame(()=>this.tick());
+  }
+
+  switchDayNight(makeNight){
+    this.isNight = makeNight;
+    if(this.dayNightTimer) clearTimeout(this.dayNightTimer);
+    const ms = this.isNight ? NIGHT_DURATION_MS : DAY_DURATION_MS;
+    this.dayNightTimer = setTimeout(()=> {
+      this.switchDayNight(!this.isNight);
+      if(this.isNight){
+        this.spawnEnemy();
+        this.trySpawnTreeNight();
+      }
+    }, ms);
+  }
+
+  trySpawnTreeNight(){
+    const empties=[];
+    for(let x=1;x<MAP_W-1;x++) if(this.canPlaceTreeAt(x)) empties.push(x);
+    if(empties.length) this.placeTree(randChoice(empties));
+  }
+
+  spawnEnemy(){
+    const side = Math.random()<0.5 ? 'left':'right';
+    const x = side==='left' ? 0 : MAP_W - ENEMY_SIZE.w;
+    const y = MAP_H - 2;
+    this.enemies.push({x,y,w:ENEMY_SIZE.w,h:ENEMY_SIZE.h});
+  }
+
+  tick(){
+    if(!this.running) return;
+    const now = nowMS();
+    const dt = (now - this.lastTick)/1000; this.lastTick = now;
+    this.update(dt);
+    this.draw();
+    if(!this.gameOver) requestAnimationFrame(()=>this.tick());
+  }
+
+  update(dt){
+    const speedPx = PLAYER_SPEED_TPS * TILE;
+    if(this.keys.left) this.player.vx = -speedPx;
+    else if(this.keys.right) this.player.vx = speedPx;
+    else this.player.vx = 0;
+    this.player.x += (this.player.vx * dt)/TILE;
+    if(this.player.x < 0) this.player.x = 0;
+    if(this.player.x + this.player.w > MAP_W) this.player.x = MAP_W - this.player.w;
+    this.player.vy += 40 * dt;
+    this.player.y += (this.player.vy * dt)/TILE;
+    if(this.player.y + this.player.h > ){ /* placeholder safe-guard */ }
+    if(this.player.y + this.player.h > MAP_H - 1){
+      this.player.y = MAP_H - 1 - this.player.h; this.player.vy=0; this.player.grounded=true;
+    } else this.player.grounded=false;
+    if(this.keys.jump && this.player.grounded){ this.player.vy = -11; this.player.grounded=false; this.keys.jump=false; }
+
+    this.camera.x = Math.floor(this.player.x + this.player.w/2 - CAMERA_W/2);
+    this.camera.y = Math.floor(this.player.y + this.player.h/2 - CAMERA_H/2);
+    this.camera.x = Math.max(0, Math.min(MAP_W - CAMERA_W, this.camera.x));
+    this.camera.y = Math.max(0, Math.min(MAP_H - CAMERA_H, this.camera.y));
+
+    if(this.chopState.holding && this.chopState.tree){
+      const elapsed = nowMS() - this.chopState.start;
+      if(elapsed >= CHOP_HOLD_MS){
+        const t = this.chopState.tree;
+        for(let h=0; h<t.height; h++){
+          const ty = t.y + h; if(ty>=0 && ty<MAP_H) this.map[ty][t.x].type='air';
+        }
+        this.trees = this.trees.filter(tt => tt !== t);
+        this.inventory.wood += WOOD_PER_TREE;
+        if(Math.random() < APPLE_CHANCE) this.inventory.apple++;
+        this.msg(`Cut tree +${WOOD_PER_TREE} wood`);
+        beep(740,0.06);
+        this.chopState={holding:false,start:0,tree:null};
+        this.updateUI();
+        this.quickSaveDebounced();
+      }
+    }
+
+    for(const e of this.enemies){
+      const midE = {x: e.x + e.w/2, y: e.y + 0.5};
+      const midP = {x: this.player.x + this.player.w/2, y:this.player.y + this.player.h/2};
+      const dist = distanceTiles(midE, midP);
+      if(dist <= ENEMY_CHASE_DIST) {
+        const dir = (midP.x > midE.x) ? 1 : -1;
+        e.x += dir * ENEMY_SPEED_TPS * dt;
+      } else {
+        e.x += Math.sin(nowMS()/1000 + e.x)*0.02 * dt;
+      }
+      if(this.rectOverlap(e.x,e.y,e.w,e.h, this.player.x,this.player.y,this.player.w,this.player.h)){
+        this.onPlayerDie();
+      }
+    }
+
+    for(const d of this.doors){
+      const target = d.open ? 1 : 0;
+      const speed = 2.8;
+      d.progress += (target - d.progress) * Math.min(1, speed * dt);
+    }
+
+    if(this.inventory.apple > 0 && !this.win){
+      this.win = true; this.gameOver = true;
+      // show end credit + play canon
+      this.showEndCredit();
+      // ensure audio context resumed on interaction
+      try{ if(audioCtx && audioCtx.state !== 'running') audioCtx.resume(); }catch(e){}
+      playCanon();
+    }
+
+    this.updateUI();
+  }
+
+  rectOverlap(ax,ay,aw,ah, bx,by,bw,bh){
+    return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
+  }
+
+  onPlayerDie(){
+    this.gameOver=true; this.msg('You died! Restart?'); beep(120,0.18);
+  }
+
+  draw(){
+    ctx.fillStyle = this.isNight ? '#1b1530' : '#87CEEB';
+    ctx.fillRect(0,0,canvas.width,canvas.height);
+    for(let ty=0; ty<CAMERA_H; ty++){
+      for(let tx=0; tx<CAMERA_W; tx++){
+        const mx = tx + this.camera.x, my = ty + this.camera.y;
+        const sx = tx * TILE, sy = ty * TILE;
+        const cell = this.map[my] && this.map[my][mx] ? this.map[my][mx] : {type:'air'};
+        if(cell.type==='ground'){
+          ctx.fillStyle='#6b4b2b'; ctx.fillRect(sx,sy,TILE,TILE);
+        } else if(cell.type==='tree'){
+          ctx.fillStyle='#8B5A2B'; ctx.fillRect(sx + TILE*0.38, sy + TILE*0.22, TILE*0.24, TILE*0.56);
+          ctx.fillStyle='#228B22'; ctx.beginPath(); ctx.ellipse(sx+TILE/2, sy+TILE*0.18, TILE*0.44, TILE*0.26, 0,0,Math.PI*2); ctx.fill();
+        }
+      }
+    }
+
+    for(const b of this.blocks){
+      if(this.isTileVisible(b.x,b.y)){
+        const sx = (b.x - this.camera.x)*TILE;
+        const sy = (b.y - this.camera.y)*TILE;
+        ctx.fillStyle = b.torch ? '#ffb86b' : '#c2b280';
+        ctx.fillRect(sx + TILE*0.25, sy + TILE*0.25, TILE*0.5, TILE*0.5);
+        if(b.torch){ ctx.fillStyle='#fff'; ctx.fillText('🔥', sx+TILE*0.33, sy+TILE*0.65); }
+      }
+    }
+
+    for(const d of this.doors){
+      if(this.isTileVisible(d.x,d.y)){
+        const sx = (d.x - this.camera.x)*TILE;
+        const sy = (d.y - this.camera.y)*TILE;
+        const w = TILE * 0.5 * (1 - d.progress);
+        ctx.fillStyle = d.progress > 0.5 ? '#ffd' : '#6b3';
+        ctx.fillRect(sx + TILE*0.25, sy, w, TILE);
+        ctx.strokeStyle = '#222'; ctx.strokeRect(sx+TILE*0.25, sy, TILE*0.5, TILE);
+      }
+    }
+
+    for(const e of this.enemies){
+      if(this.entityVisible(e)){
+        const sx = (e.x - this.camera.x)*TILE;
+        const sy = (e.y - this.camera.y)*TILE;
+        ctx.fillStyle = '#7bd389'; ctx.fillRect(sx, sy + TILE*0.2, e.w * TILE, TILE*0.6);
+        ctx.fillStyle='#000'; ctx.fillRect(sx+TILE*0.4, sy+TILE*0.36, 6,6); ctx.fillRect(sx+TILE*0.9, sy+TILE*0.36,6,6);
+      }
+    }
+
+    const px = (this.player.x - this.camera.x)*TILE;
+    const py = (this.player.y - this.camera.y)*TILE;
+    ctx.fillStyle = '#FFD1DC'; ctx.fillRect(px + 8, py + 8, TILE-16, TILE-16);
+    ctx.fillStyle = '#000'; ctx.fillRect(px + 18, py + 28, 6,6); ctx.fillRect(px + 38, py + 28,6,6);
+    ctx.fillStyle = '#fff'; ctx.fillText('😺', px+16, py+46);
+
+    if(this.isNight){
+      ctx.fillStyle = 'rgba(0,0,0,0.78)'; ctx.fillRect(0,0,canvas.width,canvas.height);
+      const visW = NIGHT_VIS_W * TILE;
+      const cx = (this.player.x + this.player.w/2 - this.camera.x) * TILE;
+      const cy = (this.player.y + this.player.h/2 - this.camera.y) * TILE;
+      ctx.save(); ctx.globalCompositeOperation='destination-out'; ctx.fillRect(cx - visW, cy - visW, visW*2, visW*2); ctx.restore();
+    }
+
+    ctx.fillStyle='white'; ctx.font='14px sans-serif';
+    ctx.fillText(this.isNight ? 'NIGHT' : 'DAY', 8, 18);
+    ctx.fillText(`Wood:${this.inventory.wood} Apple:${this.inventory.apple}`, 8, 36);
+    actionLabel.innerText = this.selectedPlace ? this.selectedPlace : 'None';
+    timeLabel.innerText = this.isNight ? 'Night' : 'Day';
+  }
+
+  isTileVisible(tx,ty){ return tx >= this.camera.x && tx < this.camera.x + CAMERA_W && ty >= this.camera.y && ty < this.camera.y + CAMERA_H; }
+  entityVisible(ent){ return (ent.x + ent.w) >= this.camera.x && ent.x <= this.camera.x + CAMERA_W && ent.y + ent.h >= this.camera.y && ent.y <= this.camera.y + CAMERA_H; }
+
+  msg(t){ this.message = t; messageEl.innerText = t; setTimeout(()=>{ if(messageEl.innerText===t) messageEl.innerText=''; }, 3000); }
+
+  updateUI(){
+    inventoryEl.innerHTML = '';
+    const items = [
+      {k:'wood', label:'🌲 Wood', val:this.inventory.wood},
+      {k:'apple', label:'🍎 Apple', val:this.inventory.apple},
+      {k:'block', label:'🧱 Block', val:this.inventory.block},
+      {k:'door', label:'🚪 Door', val:this.inventory.door},
+      {k:'torch', label:'🔥 Torch', val:this.inventory.torch},
+      {k:'place-block', label:'Place 🧱', val:''},
+      {k:'place-door', label:'Place 🚪', val:''},
+      {k:'place-torch', label:'Place 🔥', val:''}
+    ];
+    for(const it of items){
+      const d = document.createElement('div'); d.className='slot';
+      d.dataset.key = it.k;
+      d.innerHTML = `<div style="text-align:center">${it.label}${it.val!==''?`<br><small>${it.val}</small>`:''}</div>`;
+      if(this.selectedPlace && it.k === 'place-' + this.selectedPlace) d.classList.add('selected');
+      inventoryEl.appendChild(d);
+    }
+    statsEl.innerText = `Wood:${this.inventory.wood} Apple:${this.inventory.apple}`;
+  }
+
+  saveToStorage(){
+    const snapshot = {
+      map:this.map, player:this.player, inventory:this.inventory, blocks:this.blocks,
+      doors:this.doors, trees:this.trees, enemies:this.enemies, isNight:this.isNight, timestamp:Date.now()
+    };
+    localStorage.setItem('catSurvivalSave_v2', JSON.stringify(snapshot));
+  }
+
+  loadFromStorage(){
+    const data = localStorage.getItem('catSurvivalSave_v2');
+    if(!data) { this.msg('No save found'); return; }
+    try{
+      const s = JSON.parse(data);
+      this.map = s.map || createEmptyMap();
+      this.player = s.player || this.player;
+      this.inventory = s.inventory || this.inventory;
+      this.blocks = s.blocks || [];
+      this.doors = s.doors || [];
+      this.trees = s.trees || [];
+      this.enemies = s.enemies || [];
+      this.isNight = !!s.isNight;
+      this.msg('Loaded save');
+    }catch(e){ this.msg('Load failed'); console.error(e); }
+    this.updateUI();
+  }
+
+  loadFromStorageIfAny(){
+    const data = localStorage.getItem('catSurvivalSave_v2');
+    if(data){
+      // keep as quicksave available but do not auto-load
+    }
+    this.updateUI();
+  }
+
+  quickSaveDebounced(){
+    if(this.autoSaveDebounce) clearTimeout(this.autoSaveDebounce);
+    this.autoSaveDebounce = setTimeout(()=>{ this.saveToStorage(); }, 800);
+  }
+
+  exportJSON(){
+    const obj = { map:this.map, player:this.player, inventory:this.inventory, blocks:this.blocks, doors:this.doors, trees:this.trees, enemies:this.enemies };
+    const data = JSON.stringify(obj, null, 2);
+    const blob = new Blob([data], {type:'application/json'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href = url; a.download = `cat_survival_export_${Date.now()}.json`; a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  restart(){
+    if(confirm('Restart: load last save if exists? OK = load save, Cancel = new fresh game')){
+      this.loadFromStorage(); this.msg('Loaded save — restarted');
+    } else {
+      const g = new Game(); Object.assign(this, g); this.msg('New game restarted'); this.start();
+    }
+  }
+
+  stop(){ this.running=false; this.gameOver=true; this.msg('Left game'); }
+
+  showEndCredit(){
+    endCredit.classList.add('show');
+  }
+}
+
+/* ------- Loading screen behavior ------- */
+function showLoadingThen(callback){
+  loadingOverlay.style.visibility='visible';
+  loadingOverlay.style.opacity='1';
+  // simple walking animation: alternate emoji legs by toggling text
+  let frame = 0;
+  const frames = ['😺','🙀','😺']; // simple blink/walk illusion
+  walker.innerText = frames[0];
+  const iv = setInterval(()=>{ frame = (frame+1) % frames.length; walker.innerText = frames[frame]; }, 220);
+  // show for 1400ms then hide
+  setTimeout(()=>{ clearInterval(iv); loadingOverlay.style.opacity='0'; setTimeout(()=>{ loadingOverlay.style.visibility='hidden'; callback(); }, 300); }, 1400);
+}
+
+/* ------- Boot & glue ------- */
+let game = null;
+startBtn.addEventListener('click', ()=>{
+  // ensure audio context allowed (resume on user gesture)
+  try{ if(audioCtx && audioCtx.state !== 'running') audioCtx.resume(); }catch(e){}
+  // show loading then start
+  showLoadingThen(()=>{ game = new Game(); game.start(); });
+});
+
+saveBtn.addEventListener('click', ()=>{ if(game) game.saveToStorage(); });
+loadBtn.addEventListener('click', ()=>{ if(game) game.loadFromStorage(); });
+exportBtn.addEventListener('click', ()=>{ if(game) game.exportJSON(); });
+
+restartBtn.addEventListener('click', ()=>{ if(game) game.restart(); });
+leaveBtn.addEventListener('click', ()=>{ if(game) game.stop(); });
+quitBtn.addEventListener('click', ()=>{ if(game) game.stop(); });
+
+endClose.addEventListener('click', ()=>{ endCredit.classList.remove('show'); });
+
+function updateSelectedUI(){
+  const slots = document.querySelectorAll('.slot');
+  slots.forEach(s=> s.classList.remove('selected'));
+  if(!game) return;
+  const key = 'place-' + game.selectedPlace;
+  slots.forEach(s=>{ if(s.dataset.key === key) s.classList.add('selected'); });
+}
+
+/* initial inventory UI */
+(function initUI(){ 
+  inventoryEl.innerHTML = '';
+  const placeNotes = ['wood','apple','block','door','torch','place-block','place-door','place-torch'];
+  for(const p of placeNotes){
+    const d = document.createElement('div'); d.className='slot'; d.dataset.key=p; d.innerHTML=p; inventoryEl.appendChild(d);
+  }
+})();
+</script>
+</body>
+</html>
