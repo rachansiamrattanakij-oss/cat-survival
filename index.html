@@ -1,0 +1,457 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Cat Survival (Demo)</title>
+<style>
+  html,body{height:100%;margin:0;background:#111;color:#ddd;font-family:system-ui,Arial;}
+  #gameWrap{display:flex;flex-direction:column;height:100vh;align-items:center;justify-content:flex-start;}
+  canvas{background:#6ec8ff; image-rendering:pixelated; border:6px solid #0b3;}
+  #uiTop{position:absolute;left:10px;top:10px;display:flex;gap:8px;z-index:20}
+  .btn{background:#222;border:1px solid #444;padding:6px 10px;border-radius:6px;color:#fff;font-weight:600}
+  #craft{position:absolute;left:10px;top:60px;display:flex;flex-direction:column;gap:6px;z-index:20}
+  #inv{position:fixed;left:50%;transform:translateX(-50%);bottom:8px;display:flex;gap:6px;z-index:20}
+  .slot{width:48px;height:48px;background:#222;border:2px solid #444;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700}
+  #controls{position:fixed;right:10px;bottom:10px;display:flex;gap:8px;flex-direction:column;z-index:20}
+  .ctrlBtn{width:64px;height:48px;border-radius:8px;background:#222;border:2px solid #444;color:#fff;font-weight:700;display:flex;align-items:center;justify-content:center}
+  #loading{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:linear-gradient(180deg, rgba(0,0,0,0.6), rgba(0,0,0,0.2));z-index:50;color:#fff;flex-direction:column}
+  .small{font-size:13px;color:#ccc}
+  #credits{position:fixed;left:10px;bottom:60px;color:#fff;z-index:30}
+  #message{position:fixed;left:50%;transform:translateX(-50%);top:10px;background:rgba(0,0,0,0.6);padding:6px 10px;border-radius:6px;color:#fff;z-index:40}
+</style>
+</head>
+<body>
+<div id="gameWrap">
+  <div id="uiTop">
+    <button id="saveBtn" class="btn">Save</button>
+    <button id="restartBtn" class="btn">Restart</button>
+    <button id="placeModeBtn" class="btn">Place Block</button>
+  </div>
+  <div id="craft">
+    <button id="craftBlock" class="btn">Craft Block (2 wood)</button>
+    <button id="craftDoor" class="btn">Craft Door (4 wood)</button>
+    <button id="craftTorch" class="btn">Craft Torch (4 wood)</button>
+  </div>
+  <canvas id="c" width="800" height="400"></canvas>
+  <div id="inv"></div>
+  <div id="controls">
+    <div style="display:flex;gap:6px">
+      <button id="leftBtn" class="ctrlBtn">◀</button>
+      <button id="rightBtn" class="ctrlBtn">▶</button>
+    </div>
+    <button id="jumpBtn" class="ctrlBtn">JUMP</button>
+  </div>
+  <div id="loading">
+    <div style="font-size:22px">Loading…</div>
+    <div class="small">our cat walks on code (demo)</div>
+    <div style="height:18px"></div>
+    <canvas id="walkAnim" width="120" height="30" style="background:transparent"></canvas>
+  </div>
+  <div id="message" style="display:none"></div>
+  <div id="credits" class="small">made by rachan 6/12 no.32 &amp;his friends</div>
+</div>
+
+<script>
+/* Simple 2D survival demo satisfying requested features (small scale) */
+
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+let state = {
+  mapW:20, mapH:5, tile:40, // map 5x20 rectangle (display rotated)
+  tiles:[], // 2D grid map (rows: mapH, cols: mapW)
+  player:{x:2,y:1,w:32,h:32,dx:0,dy:0,onGround:false,dir:1},
+  time:0, // seconds since start
+  dayLength:300, // 5 minutes = 300s for demo real but you can test faster
+  isDay:true,
+  trees:[], // array of {x,y,height}
+  inventory:{wood:0,apple:0,block:0,door:0,torch:0},
+  enemyList:[],
+  night:false,
+  visibleRadius:2, // tiles
+  screenW:5, screenH:4, // visible area 5x4 tiles
+  cameraX:0, cameraY:0,
+  placeMode:false,
+  saved:null,
+  loading:true,
+  started:false,
+  won:false
+};
+
+// Build empty map grid (mapH rows, mapW cols)
+function initMap(){
+  state.tiles = [];
+  for(let r=0;r<state.mapH;r++){
+    const row=[];
+    for(let c=0;c<state.mapW;c++){
+      if(r===state.mapH-1) row.push('ground'); else row.push('air');
+    }
+    state.tiles.push(row);
+  }
+  // place 10 trees as initial ones randomly with spacing
+  let placed=0; let attempts=0;
+  while(placed<10 && attempts<500){ attempts++;
+    let x = 1 + Math.floor(Math.random()*(state.mapW-2));
+    let y = state.mapH-2;
+    // ensure not too close
+    if(state.trees.some(t=>Math.abs(t.x-x)<2)) continue;
+    state.trees.push({x:x,y:y,h:3});
+    placed++;
+  }
+}
+
+// Utility - play small canonical melody (Pachelbel-like) using WebAudio
+let audioCtx=null;
+function ensureAudio(){
+  if(!audioCtx){ audioCtx=new (window.AudioContext||window.webkitAudioContext)(); }
+}
+function playWinMelody(){
+  ensureAudio();
+  const notes=[440,493.88,523.25,587.33,659.25,587.33,523.25,493.88];
+  let t=audioCtx.currentTime;
+  for(let i=0;i<notes.length;i++){
+    const o=audioCtx.createOscillator();
+    const g=audioCtx.createGain();
+    o.type='sine';
+    o.frequency.value=notes[i];
+    g.gain.value=0.0001;
+    o.connect(g); g.connect(audioCtx.destination);
+    o.start(t + i*0.35);
+    g.gain.exponentialRampToValueAtTime(0.12, t + i*0.35 + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + i*0.35 + 0.33);
+    o.stop(t + i*0.35 + 0.35);
+  }
+}
+
+// Save / Load
+function saveGame(){
+  const s = JSON.stringify({inv:state.inventory,trees:state.trees,tiles:state.tiles,player:state.player,time:state.time});
+  localStorage.setItem('cat-survival-save', s);
+  showMessage('Saved');
+}
+function loadGame(){
+  const s = localStorage.getItem('cat-survival-save');
+  if(s){ try{
+    const o = JSON.parse(s);
+    state.inventory=o.inv||state.inventory;
+    state.trees=o.trees||state.trees;
+    state.tiles=o.tiles||state.tiles;
+    state.player=o.player||state.player;
+    state.time=o.time||state.time;
+    showMessage('Loaded');
+  }catch(e){ console.warn(e); }
+  }
+}
+
+// message display
+const msgEl = document.getElementById('message');
+function showMessage(t){
+  msgEl.style.display='block'; msgEl.textContent = t;
+  setTimeout(()=>{ msgEl.style.display='none'; },2500);
+}
+
+// init
+initMap();
+
+// UI setup
+const invEl = document.getElementById('inv');
+function renderInv(){
+  invEl.innerHTML='';
+  const keys=['wood','apple','block','door','torch'];
+  keys.forEach(k=>{
+    const d = document.createElement('div'); d.className='slot';
+    d.textContent = (k==='wood'?'W':k==='apple'?'A':k==='block'?'B':k==='door'?'D':'T') + ":" + state.inventory[k];
+    invEl.appendChild(d);
+  });
+}
+renderInv();
+
+document.getElementById('craftBlock').addEventListener('click', ()=>{
+  if(state.inventory.wood>=2){ state.inventory.wood-=2; state.inventory.block++; renderInv(); showMessage('Crafted block'); }
+  else showMessage('Need 2 wood');
+});
+document.getElementById('craftDoor').addEventListener('click', ()=>{
+  if(state.inventory.wood>=4){ state.inventory.wood-=4; state.inventory.door++; renderInv(); showMessage('Crafted door'); }
+  else showMessage('Need 4 wood');
+});
+document.getElementById('craftTorch').addEventListener('click', ()=>{
+  if(state.inventory.wood>=4){ state.inventory.wood-=4; state.inventory.torch++; renderInv(); showMessage('Crafted torch'); }
+  else showMessage('Need 4 wood');
+});
+
+document.getElementById('placeModeBtn').addEventListener('click', ()=>{
+  state.placeMode = !state.placeMode;
+  document.getElementById('placeModeBtn').textContent = state.placeMode ? 'Placing: ON' : 'Place Block';
+});
+
+document.getElementById('saveBtn').addEventListener('click', saveGame);
+document.getElementById('restartBtn').addEventListener('click', ()=>{ if(confirm('Restart?')) location.reload(); });
+
+// Controls
+let input = {left:false,right:false,jump:false};
+document.getElementById('leftBtn').addEventListener('touchstart',e=>{input.left=true;}); document.getElementById('leftBtn').addEventListener('touchend',e=>{input.left=false;});
+document.getElementById('rightBtn').addEventListener('touchstart',e=>{input.right=true;}); document.getElementById('rightBtn').addEventListener('touchend',e=>{input.right=false;});
+document.getElementById('jumpBtn').addEventListener('touchstart',e=>{input.jump=true;}); document.getElementById('jumpBtn').addEventListener('touchend',e=>{input.jump=false;});
+
+// mouse/tap interactions for chopping trees / placing blocks / doors
+canvas.addEventListener('click', (e)=>{
+  const rect = canvas.getBoundingClientRect();
+  const cx = Math.floor((e.clientX - rect.left)/state.tile) + state.cameraX;
+  const cy = Math.floor((e.clientY - rect.top)/state.tile) + state.cameraY;
+  if(state.placeMode){
+    // place block if have blocks and empty
+    if(state.inventory.block>0 && state.tiles[cy] && state.tiles[cy][cx]==='air'){
+      state.tiles[cy][cx] = 'block'; state.inventory.block--; renderInv();
+      showMessage('Block placed');
+    } else showMessage('No block or invalid pos');
+    return;
+  }
+  // check tree hit
+  for(let i=0;i<state.trees.length;i++){
+    const t = state.trees[i];
+    if(cx===t.x && cy>=t.y-t.h+1 && cy<=t.y){
+      // cut tree
+      state.trees.splice(i,1);
+      state.inventory.wood += 2;
+      // 5% apple chance
+      if(Math.random()<0.05) state.inventory.apple++;
+      renderInv();
+      showMessage('Tree cut +2 wood');
+      return;
+    }
+  }
+});
+
+// door animation: doors stored in tiles as 'door-closed' and 'door-open' keys where door width is 0.5 tile but we'll treat as single tile
+function toggleDoorAt(x,y){
+  if(!state.tiles[y] || !state.tiles[y][x]) return;
+  if(state.tiles[y][x].startsWith('door')){
+    if(state.tiles[y][x]==='door-closed') state.tiles[y][x]='door-open';
+    else state.tiles[y][x]='door-closed';
+  }
+}
+
+// place door by using inventory and clicking near
+// simplified: if click on ground next to player and have door craft, will place door
+canvas.addEventListener('contextmenu', (e)=>{ e.preventDefault(); });
+
+// enemies (cucumber) spawn nightly; size 3x1, speed 1.2 tiles/s, chase if within 4 tiles
+function spawnEnemy(){
+  // spawn at rightmost edge
+  const x = Math.random()<0.5?0:state.mapW-1;
+  const y = state.mapH-2;
+  state.enemyList.push({x:x,y:y,w:state.tile*1.5,h:state.tile,dx:0.02*(Math.random()<0.5?-1:1),speed:1.2});
+}
+
+// simple physics tick
+function tick(dt){
+  // time and day/night
+  state.time += dt;
+  const cycle = state.dayLength;
+  const tmod = state.time % (cycle*2);
+  state.isDay = tmod < cycle;
+  state.night = !state.isDay;
+  // spawn tree at night once per night when time flips
+  // spawn enemy each night at interval
+  // handle player movement
+  const p = state.player;
+  const speed = 0.12;
+  if(input.left) p.dx = -speed; else if(input.right) p.dx = speed; else p.dx = 0;
+  // jump pressed - allow single jump if on ground
+  if(input.jump && p.onGround){ p.dy = -6; p.onGround=false; }
+  // gravity
+  p.dy += 0.3;
+  p.x += p.dx*dt*60;
+  p.y += p.dy;
+  // ground collision
+  if(p.y + p.h > (state.mapH)*state.tile){ p.y = (state.mapH)*state.tile - p.h; p.dy=0; p.onGround=true; }
+  // clamp to map
+  if(p.x < 0) p.x = 0; if(p.x + p.w > state.mapW*state.tile) p.x = state.mapW*state.tile - p.w;
+  // enemy behavior
+  for(let e of state.enemyList){
+    // simple chase if within 4 tiles
+    const ex = e.x * state.tile; const ey = e.y*state.tile;
+    const px = p.x; const py = p.y;
+    const dist = Math.hypot(ex-px, ey-py)/state.tile;
+    if(dist < 4){
+      e.dir = (px>ex)?1:-1;
+      e.x += e.dir*e.speed*dt*0.5;
+    } else {
+      // patrol
+      e.x += (Math.random()-0.5)*0.01;
+    }
+    // collision with player => death
+    if(px < e.x*state.tile + e.w && px + p.w > e.x*state.tile && py < e.y*state.tile + e.h && py + p.h > e.y*state.tile){
+      // death -> restart
+      if(confirm('You were eaten by a cucumber. Restart?')) location.reload();
+      else { showMessage('Dead. Restart or leave.'); }
+    }
+  }
+}
+
+// spawn tree each night at midnight
+let lastNightTick = Math.floor(state.time / state.dayLength);
+function nightCheck(){
+  const curNight = Math.floor(state.time / state.dayLength);
+  if(curNight > lastNightTick){
+    // new night triggered
+    // spawn one tree randomly
+    const x = Math.floor(1 + Math.random()*(state.mapW-2));
+    state.trees.push({x:x,y:state.mapH-2,h:3});
+    // spawn enemy
+    spawnEnemy();
+    lastNightTick = curNight;
+  }
+}
+
+// draw map and entities
+function render(){
+  // camera center on player
+  const pxTile = Math.floor(state.player.x / state.tile);
+  let camX = Math.max(0, Math.min(state.mapW - state.screenW, pxTile - Math.floor(state.screenW/2)));
+  state.cameraX = camX;
+  state.cameraY = 0;
+  // clear
+  ctx.fillStyle = state.isDay ? '#6ec8ff' : '#1a1a3a';
+  ctx.fillRect(0,0,W,H);
+  // draw grid tiles (mapH rows x mapW cols)
+  for(let r=0;r<state.mapH;r++){
+    for(let c=0;c<state.mapW;c++){
+      const sx = (c - state.cameraX) * state.tile;
+      const sy = (r - state.cameraY) * state.tile;
+      if(sx < -state.tile || sx > W) continue;
+      // ground
+      if(state.tiles[r][c]==='ground') {
+        ctx.fillStyle = '#663300'; ctx.fillRect(sx, sy+state.tile*0.6, state.tile, state.tile*0.4);
+        ctx.fillStyle='#5a2'; ctx.fillRect(sx+6, sy+state.tile*0.55, state.tile-12, state.tile*0.05);
+      }
+      // block
+      if(state.tiles[r][c]==='block'){
+        ctx.fillStyle='#888'; ctx.fillRect(sx+4, sy+4, state.tile-8, state.tile-8);
+      }
+      // door open/closed
+      if(state.tiles[r][c] && state.tiles[r][c].startsWith('door')){
+        ctx.fillStyle = state.tiles[r][c]==='door-closed' ? '#8b5a2b' : '#d4a76b';
+        ctx.fillRect(sx+6, sy+4, state.tile-12, state.tile-4);
+      }
+    }
+  }
+  // trees
+  for(let t of state.trees){
+    const sx = (t.x - state.cameraX) * state.tile;
+    const baseY = (t.y - state.cameraY) * state.tile;
+    // trunk
+    ctx.fillStyle='#6b3'; ctx.fillRect(sx+state.tile*0.35, baseY - t.h*state.tile + state.tile*0.2, state.tile*0.3, t.h*state.tile - state.tile*0.2);
+    // leaves
+    ctx.fillStyle='#0a7'; ctx.beginPath();
+    ctx.ellipse(sx+state.tile*0.5, baseY - t.h*state.tile + 6, state.tile*0.6, state.tile*0.4, 0,0,Math.PI*2);
+    ctx.fill();
+  }
+  // draw enemies
+  for(let e of state.enemyList){
+    const ex = (e.x - state.cameraX)*state.tile;
+    const ey = (e.y - state.cameraY)*state.tile;
+    ctx.fillStyle='#3c9'; ctx.fillRect(ex, ey - 8, e.w, e.h);
+    // face
+    ctx.fillStyle='#000'; ctx.fillRect(ex+6, ey+6,4,4);
+  }
+  // player
+  const px = (state.player.x - state.cameraX*state.tile);
+  const py = (state.player.y - state.cameraY*state.tile);
+  // visibility at night: mask
+  if(state.night){
+    // draw visible area from player (2x2 tiles)
+    ctx.save();
+    ctx.fillStyle='rgba(0,0,0,0.85)';
+    ctx.fillRect(0,0,W,H);
+    // cut circle
+    const radius = state.visibleRadius * state.tile;
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.beginPath();
+    ctx.arc(px + state.player.w/2, py + state.player.h/2, radius, 0, Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+  }
+  // player sprite (cat upright)
+  ctx.fillStyle='#ffcc99'; ctx.fillRect(px, py, state.player.w, state.player.h);
+  ctx.fillStyle='#000'; ctx.fillRect(px+6, py+6,6,6); ctx.fillRect(px+state.player.w-12, py+6,6,6);
+  // UI overlay: time of day
+  ctx.fillStyle='rgba(0,0,0,0.5)'; ctx.fillRect(6,6,120,28);
+  ctx.fillStyle='#fff'; ctx.font='14px monospace'; ctx.fillText(state.isDay ? 'Day' : 'Night',12,26);
+}
+
+// game loop
+let last = Date.now();
+function loop(){
+  const now = Date.now();
+  const dt = Math.min(0.1, (now - last)/1000);
+  last = now;
+  if(!state.loading) tick(dt);
+  nightCheck();
+  render();
+  requestAnimationFrame(loop);
+}
+
+// simulate loading and start button to satisfy iPad audio gesture rules
+const loading = document.getElementById('loading');
+const walkAnim = document.getElementById('walkAnim').getContext('2d');
+function startSequence(){
+  loading.style.display='flex';
+  // animate small idle sprite
+  let t=0; const iv = setInterval(()=>{
+    walkAnim.clearRect(0,0,120,30);
+    walkAnim.fillStyle='#ffcc99';
+    walkAnim.fillRect(10+Math.sin(t/5)*4,6,18,18);
+    t++; if(t>40){ clearInterval(iv); loading.style.display='none'; state.loading=false; state.started=true; last=Date.now(); }
+  },80);
+}
+// require a touch to unlock audio on iPad - show big start overlay
+const overlay = document.createElement('div');
+overlay.style.position='fixed'; overlay.style.inset='0'; overlay.style.zIndex='60'; overlay.style.display='flex';
+overlay.style.alignItems='center'; overlay.style.justifyContent='center'; overlay.style.background='rgba(0,0,0,0.6)';
+overlay.innerHTML = '<div style="background:#222;padding:20px;border-radius:10px;text-align:center;color:#fff"><h2>Tap to start</h2><div class="small">Touch to unlock audio and begin</div><div style="height:8px"></div><button id="goStart" class="btn">Start</button></div>';
+document.body.appendChild(overlay);
+document.getElementById('goStart').addEventListener('click', ()=>{
+  // resume audio
+  ensureAudio(); if(audioCtx.state === 'suspended') audioCtx.resume();
+  overlay.remove();
+  startSequence();
+});
+
+// Win condition: get apple
+function checkWin(){
+  if(state.inventory.apple>0 && !state.won){
+    state.won=true;
+    playWinMelody();
+    // show end credit overlay and play
+    setTimeout(()=>{
+      alert('You found an apple — YOU WIN!');
+      // show end credits modal
+      const end = document.createElement('div');
+      end.style.position='fixed'; end.style.inset=0; end.style.background='rgba(0,0,0,0.9)'; end.style.color='#fff'; end.style.display='flex'; end.style.alignItems='center'; end.style.justifyContent='center'; end.style.zIndex=99;
+      end.innerHTML = '<div style="text-align:center"><h1>END CREDIT</h1><p>made by rachan 6/12 no.32 &amp;his friends</p><p>thanks for playing</p><button id="closeEnd" class="btn">Close</button></div>';
+      document.body.appendChild(end);
+      document.getElementById('closeEnd').addEventListener('click', ()=>{ document.body.removeChild(end); });
+    },400);
+  }
+}
+
+// periodic events
+setInterval(()=>{
+  // small enemy life update: remove off-map
+  state.enemyList = state.enemyList.filter(e=> e.x > -2 && e.x < state.mapW+2 );
+  // check win
+  checkWin();
+},1000);
+
+// load commit to start
+loadGame();
+renderInv();
+loop();
+
+// provide download of fixed index.html if user wants to re-upload
+</script>
+</body>
+</html>
